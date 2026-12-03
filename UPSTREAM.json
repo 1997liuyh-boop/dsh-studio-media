@@ -5,6 +5,7 @@
   "source": "应用构建产物随工作室包分发（app/build），由工作室库运行时用 Bun 直接拉起；需要自行构建时用 scripts/prepare-upstream.mjs 检出源码并应用 patches",
   "adaptation": [
     "patches/toonflow-studio.patch",
+    "patches/muse-video.patch",
     "patches/toonflowStudio.css",
     "patches/studioControl.js"
   ],

@@ -23,7 +23,7 @@
 
 ```powershell
 & "<Desktop安装目录>\resources\runtime\cli\bin\dsh.cmd" plugin --profile desktop add "github:1997liuyh-boop/dsh-studio-library#v0.1.3"
-& "<Desktop安装目录>\resources\runtime\cli\bin\dsh.cmd" plugin --profile desktop add "github:1997liuyh-boop/dsh-studio-media#v0.3.0"
+& "<Desktop安装目录>\resources\runtime\cli\bin\dsh.cmd" plugin --profile desktop add "github:1997liuyh-boop/dsh-studio-media#v0.4.0"
 & "<Desktop安装目录>\resources\runtime\cli\bin\dsh.cmd" plugin --profile desktop list
 ```
 
@@ -49,6 +49,12 @@ bun run build
 ```
 
 旧版工作室库（0.1.19 及以下）不会自动启动服务，仍需像以前一样自行启动 Toonflow。
+
+### Muse 视频生成
+
+在运行 Toonflow 的服务进程环境中配置绑定 Muse 视频分组的 `SUB2API_API_KEY`，重启服务，然后在画布的视频生成节点选择 **Muse 视频 / Muse Video**。超过 10 秒的任务需要在 Toonflow 的 FFmpeg 设置中配置可用的 FFmpeg 和 FFprobe。
+
+可选 1～60 秒。25 秒的任务会依次生成 10、10、5 秒三段，完成后按顺序合成一个 MP4。每段单独向 Muse 提交并计费。生成等待期间每 3 秒查询状态，临时网络故障会继续查询。服务重启或任务中断时，请在画布恢复原任务，以复用已接受的任务编号和已下载片段。新建生成任务会使用新的幂等标识。
 
 ## 要求与限制
 
