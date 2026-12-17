@@ -50,9 +50,17 @@ bun run build
 
 旧版工作室库（0.1.19 及以下）不会自动启动服务，仍需像以前一样自行启动 Toonflow。
 
-### Muse 视频生成
+### AISenyu Muse 媒体生成
 
-在运行 Toonflow 的服务进程环境中配置绑定 Muse 视频分组的 `SUB2API_API_KEY`，重启服务，然后在画布的视频生成节点选择 **Muse 视频 / Muse Video**。超过 10 秒的任务需要在 Toonflow 的 FFmpeg 设置中配置可用的 FFmpeg 和 FFprobe。
+在画布的对应生成节点选择 **AISenyu Muse** 供应商。将密钥配置在 Toonflow 服务进程的环境中，修改后重启服务。
+
+| 节点 | 模型 | 服务端环境变量 |
+| --- | --- | --- |
+| 图像生成 | `muse-image`，支持文生图和参考图 | `SUB2API_IMAGE_API_KEY`，缺省时读取 `SUB2API_API_KEY` |
+| 视频生成 | `muse-video`，支持长视频分段 | `SUB2API_API_KEY` |
+| 音频生成 | `local-tts`，文字配音，默认音色 `news_man` | `SUB2API_TTS_API_KEY`，缺省时读取 `SUB2API_API_KEY` |
+
+各密钥需要开通对应的接口权限。超过 10 秒的视频需要在 Toonflow 中配置 FFmpeg 和 FFprobe。
 
 可选 1～60 秒。25 秒的任务会依次生成 10、10、5 秒三段，完成后按顺序合成一个 MP4。每段单独向 Muse 提交并计费。生成等待期间每 3 秒查询状态，临时网络故障会继续查询。服务重启或任务中断时，请在画布恢复原任务，以复用已接受的任务编号和已下载片段。新建生成任务会使用新的幂等标识。
 

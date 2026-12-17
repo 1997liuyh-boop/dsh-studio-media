@@ -12,38 +12,48 @@ index f5ef9e9..c385e22 100644
  export async function createApp({
    webRoot,
 diff --git a/apps/server/src/utils/media/generation.ts b/apps/server/src/utils/media/generation.ts
-index 28748d0..a8b248a 100644
+index 28748d0..98c0421 100644
 --- a/apps/server/src/utils/media/generation.ts
 +++ b/apps/server/src/utils/media/generation.ts
-@@ -4,6 +4,8 @@ import { join, relative } from "node:path";
+@@ -4,6 +4,9 @@ import { join, relative } from "node:path";
  import { createHash } from "node:crypto";
  import { mediaProviders, type Provider, type ProviderTaskData } from "@toonflow/providers";
  import type { GeneratedMedia, MediaGenerationRequest, MediaModel, MediaReference } from "@toonflow/tools-scaffold/runtime";
++import { museSupplement } from "./museSupplement.mjs";
 +import { museVideo } from "./museVideo.mjs";
 +import { prepareWorkspaceFfmpeg } from "@/utils/ffmpeg";
  import conf from "@/utils/conf";
  import { getAccountProvider } from "@/utils/ai/provider";
  import { getMediaProvider, listMediaProviders, loadMediaProviderSource } from "@/utils/media/provider";
-@@ -292,6 +294,9 @@ async function executeMedia(
+@@ -292,6 +295,18 @@ async function executeMedia(
    if (checkpoint?.assetCount && saved.size === checkpoint.assetCount && [...saved.keys()].every(index => index >= 0 && index < checkpoint.assetCount!)) {
      return Array.from({ length: checkpoint.assetCount }, (_, index) => saved.get(index)!);
    }
-+  const isMuse = !modelGateway.enabled() && !modelRouteCipher && mediaType === "video" && request.providerId === "muse" && request.modelId === "muse-video";
-+  const runMuse = (parameters?: unknown) => museVideo({ request: parameters, checkpoint: task?.resume ? checkpoint?.providerData : undefined, signal,
-+    save: task ? (data: ProviderTaskData) => task.save({ providerData: data }) : undefined, prepareTools: prepareWorkspaceFfmpeg });
++  const isMuse = !modelGateway.enabled() && !modelRouteCipher && request.providerId === "muse" && (
++    (mediaType === "video" && request.modelId === "muse-video") ||
++    (mediaType === "image" && request.modelId === "muse-image") ||
++    (mediaType === "audio" && request.modelId === "local-tts")
++  );
++  const runMuse = (parameters?: unknown, resume = false) => {
++    const options = { request: parameters, checkpoint: resume ? checkpoint?.providerData : undefined, signal,
++      save: task ? (data: ProviderTaskData) => task.save({ providerData: data }) : undefined };
++    return mediaType === "video"
++      ? museVideo({ ...options, prepareTools: prepareWorkspaceFfmpeg })
++      : museSupplement({ ...options, model: request.modelId });
++  };
    let finish = () => {};
    const resumeAssets = async () => {
      const { provider } = await configuredProvider(request, mediaType, signal, directory, data => task!.save({ providerData: data }), true, modelRouteCipher);
-@@ -300,7 +305,7 @@ async function executeMedia(
+@@ -300,7 +315,7 @@ async function executeMedia(
      finish();
      if (!modelRouteCipher) finish = beginGeneration(provider);
      // 恢复只使用已保存的凭据，不重新读取参考文件、预处理或提交生成。
 -    return provider.resumeTask(checkpoint.providerData);
-+    return isMuse ? runMuse() : provider.resumeTask(checkpoint.providerData);
++    return isMuse ? runMuse(undefined, true) : provider.resumeTask(checkpoint.providerData);
    };
    const written: string[] = [];
    const result: GeneratedMedia[] = [];
-@@ -322,7 +327,7 @@ async function executeMedia(
+@@ -322,7 +337,7 @@ async function executeMedia(
        requireGenerationMode(task);
        if (!modelRouteCipher) finish = beginGeneration(provider);
        markSubmitted();
@@ -52,9 +62,128 @@ index 28748d0..a8b248a 100644
          : type === "image" ? await provider.generateImage!(parameters as ImageRequest) : await provider.generateVideo!(parameters as VideoRequest);
      }
      if (!Array.isArray(assets) || !assets.length) invalid("供应商未返回生成结果");
+diff --git a/apps/server/src/utils/media/museSupplement.mjs b/apps/server/src/utils/media/museSupplement.mjs
+new file mode 100644
+index 0000000..57cc77a
+--- /dev/null
++++ b/apps/server/src/utils/media/museSupplement.mjs
+@@ -0,0 +1,113 @@
++import { randomUUID } from 'node:crypto'
++import { setTimeout as delay } from 'node:timers/promises'
++
++const origin = 'https://api.aisenyu.com'
++const maxBytes = 100 * 1024 * 1024
++const failed = message => Object.assign(new Error(message), { code: 'MEDIA_TASK_FAILED' })
++
++function imageBody(request) {
++  const images = (request.images ?? []).map(image => `data:${image.mimeType};base64,${image.data}`)
++  return { model: 'muse-image', prompt: request.prompt, n: 1, response_format: 'url', ...(images.length ? { images } : {}) }
++}
++
++function speechBody(request) {
++  if (request.audios?.length || request.images?.length) throw failed('local-tts 仅支持文字配音')
++  if ([...request.text.replace(/\s/g, '')].length > 1000) throw failed('每次配音最多支持 1000 个非空白字符')
++  const language = request.language || 'auto'
++  if (!['auto', 'chinese', 'english', 'japanese', 'korean'].includes(language)) throw failed('请选择 auto、chinese、english、japanese 或 korean')
++  return { model: 'local-tts', voice: request.voice || 'news_man', text: request.text, language }
++}
++
++async function readWav(response) {
++  const chunks = []
++  let size = 0
++  for await (const chunk of response.body) {
++    size += chunk.length
++    if (size > maxBytes) throw failed('配音文件超过 100 MB')
++    chunks.push(chunk)
++  }
++  const data = Buffer.concat(chunks, size)
++  if (data.toString('ascii', 0, 4) !== 'RIFF' || data.toString('ascii', 8, 12) !== 'WAVE') throw failed('配音下载结果不是 WAV 文件')
++  return [{ type: 'binary', mediaType: 'audio', mimeType: 'audio/wav', data }]
++}
++
++export async function museSupplement({ model, request, checkpoint, save, signal, fetchRequest = fetch, wait = delay }) {
++  const isImage = model === 'muse-image'
++  if (!isImage && model !== 'local-tts') throw failed('不支持的 AISenyu 模型')
++  const apiKey = (isImage ? process.env.SUB2API_IMAGE_API_KEY : process.env.SUB2API_TTS_API_KEY)?.trim()
++    || process.env.SUB2API_API_KEY?.trim()
++  if (!apiKey) throw failed('请为 AISenyu 服务配置对应分组的密钥并重启 Toonflow')
++  const submitPath = isImage ? '/v1/images/generations?async=1' : '/v1/audio/tts/tasks'
++  const taskPrefix = isImage ? '/v1/images/tasks/' : '/v1/audio/tts/tasks/'
++  const state = checkpoint ? { ...checkpoint } : { kind: model, ...(isImage ? {} : { key: randomUUID(), body: speechBody(request) }) }
++  if (state.kind !== model) throw failed('任务模型与恢复记录不匹配')
++
++  const call = (path, init = {}, timeout = 30000) => {
++    const deadline = timeout ? AbortSignal.timeout(timeout) : undefined
++    const requestSignal = signal && deadline ? AbortSignal.any([signal, deadline]) : signal ?? deadline
++    return fetchRequest(origin + path, { ...init, redirect: 'error', signal: requestSignal,
++      headers: { Authorization: `Bearer ${apiKey}`, ...init.headers } })
++  }
++  const pause = () => wait(3000, undefined, { signal })
++  async function get(path, read, timeout) {
++    for (;;) {
++      let response
++      try {
++        response = await call(path, {}, timeout)
++        if (response.ok) return await read(response)
++      } catch (error) {
++        signal?.throwIfAborted()
++        if (!(error instanceof TypeError || error.name === 'TimeoutError')) throw error
++      }
++      if (response && !response.ok) {
++        await response.body?.cancel()
++        if (response.status === 410) throw failed('生成文件已过期')
++        if (![408, 429, 500, 502, 503, 504].includes(response.status)) throw new Error(`查询任务失败（HTTP ${response.status}）`)
++      }
++      await pause()
++    }
++  }
++
++  if (!state.id) {
++    // 生图接口不保证幂等，失去回执时锁住原任务，避免再次扣费。
++    if (isImage && checkpoint) throw failed('生图提交回执未保存，请先核对 AISenyu 任务历史')
++    const body = isImage ? imageBody(request) : state.body
++    await save?.({ ...state })
++    const headers = { 'Content-Type': 'application/json' }
++    if (!isImage) headers['Idempotency-Key'] = state.key
++    const response = await call(submitPath, { method: 'POST', headers, body: JSON.stringify(body) }, isImage ? 0 : 30000)
++    if (response.status !== 202) {
++      await response.body?.cancel()
++      const message = `提交任务失败（HTTP ${response.status}）`
++      if ([400, 401, 402, 403, 404, 422].includes(response.status)) throw failed(message)
++      throw new Error(message)
++    }
++    const { id, poll_url: pollUrl } = await response.json()
++    if (typeof id !== 'string' || !/^[\w-]{1,200}$/.test(id)) throw new Error('提交回执缺少任务编号，请核对 AISenyu 任务历史')
++    const expected = taskPrefix + id
++    const receiptUrl = new URL(isImage && pollUrl ? pollUrl : expected, origin)
++    if (receiptUrl.origin !== origin || receiptUrl.pathname !== expected || receiptUrl.search || receiptUrl.hash) throw new Error('供应商返回了无效的查询地址')
++    state.id = id
++    state.pollPath = receiptUrl.pathname
++    if (!isImage) delete state.body
++    await save?.({ ...state })
++  }
++
++  const path = taskPrefix + state.id
++  if (!/^[\w-]{1,200}$/.test(state.id) || state.pollPath !== path) throw failed('恢复记录中的任务编号无效')
++  for (;;) {
++    const job = await get(path, response => response.json())
++    if (job.status === (isImage ? 'succeeded' : 'completed')) {
++      if (!isImage) return get(`${path}/content`, readWav, 120000)
++      const output = job.data?.[0] ?? job.response?.data?.[0]
++      if (output?.url) return [{ type: 'url', mediaType: 'image', url: output.url }]
++      if (output?.b64_json) return [{ type: 'base64', mediaType: 'image', data: output.b64_json }]
++      throw failed('生图任务已结束，接口未返回图片')
++    }
++    if (['failed', 'cancelled', 'canceled', 'expired'].includes(job.status)) {
++      throw failed(job.last_error || job.response?.error?.message || job.error_code || job.error?.message || `任务已结束（${job.status}）`)
++    }
++    if (!['queued', 'running'].includes(job.status)) throw new Error(`未知任务状态（${job.status}）`)
++    await pause()
++  }
++}
 diff --git a/apps/server/src/utils/media/museVideo.mjs b/apps/server/src/utils/media/museVideo.mjs
 new file mode 100644
-index 0000000..ba9b2a1
+index 0000000..17700d4
 --- /dev/null
 +++ b/apps/server/src/utils/media/museVideo.mjs
 @@ -0,0 +1,125 @@
@@ -185,17 +314,23 @@ index 0000000..ba9b2a1
 +}
 diff --git a/packages/providers/src/media/muse.ts b/packages/providers/src/media/muse.ts
 new file mode 100644
-index 0000000..1b6b227
+index 0000000..aeced3b
 --- /dev/null
 +++ b/packages/providers/src/media/muse.ts
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,16 @@
 +export default {
 +  id: 'muse',
-+  label: 'Muse 视频',
-+  version: '1.0.0',
-+  readme: '服务端配置 SUB2API_API_KEY。长视频按 10 秒分段生成并拼接，尾段按剩余时长计费。长视频需要 FFmpeg。',
++  label: 'AISenyu Muse',
++  version: '1.1.0',
++  readme: '提供 Muse 生图、分段视频和文字配音。服务端配置对应分组的密钥。长视频需要 FFmpeg。',
 +  rules: [],
-+  models: [{id:'muse-video', label:'Muse Video', type:'video', mode:['text','singleImage'], durationResolutionMap:[{duration:[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60],resolution:['720p','1080p']}]}],
++  models: [
++    { id: 'muse-image', label: 'Muse Image', type: 'image' },
++    { id: 'local-tts', label: 'Local TTS 文字配音', type: 'audio', voices: [{ title: '正音新闻男声', voice: 'news_man' }] },
++    {id:'muse-video', label:'Muse Video', type:'video', mode:['text','singleImage'], durationResolutionMap:[{duration:[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60],resolution:['720p','1080p']}] },
++  ],
++  async generateImage() { throw new Error('请通过 DSH 工作室的生图节点生成') },
++  async generateAudio() { throw new Error('请通过 DSH 工作室的音频生成节点配音') },
 +  async generateVideo() { throw new Error('请通过 DSH 工作室中的 Muse 视频节点生成') },
 +  async resumeTask() { throw new Error('请在原工作室恢复 Muse 视频任务') },
 +}
