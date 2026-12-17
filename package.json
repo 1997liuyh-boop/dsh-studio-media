@@ -1,12 +1,12 @@
 {
   "name": "dsh-studio-media",
-  "version": "0.4.0",
+  "version": "0.4.2",
   "description": "Toonflow 原应用：无限画布、剧本分镜、角色素材与图片视频生成",
   "type": "module",
   "license": "MIT",
   "engines": {
     "node": ">=22",
-    "dsh": "0.2.1-rc.2 || >=0.2.2-rc.1 <0.2.2"
+    "dsh": "0.2.1-rc.2 || >=0.2.2-rc.1 <0.2.2 || >=0.3.0-rc.3 <0.3.1"
   },
   "main": "lib/index.js",
   "exports": {
@@ -44,9 +44,10 @@
       ]
     },
     "compatibility": {
-      "dsh": "0.2.1-rc.2",
+      "dsh": "0.3.0-rc.3",
       "dshReleases": {
-        "0.2.1-rc.2": "experimental"
+        "0.2.1-rc.2": "experimental",
+        "0.3.0-rc.3": "experimental"
       }
     }
   },
